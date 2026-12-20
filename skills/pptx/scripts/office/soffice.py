@@ -69,7 +69,7 @@ def _valid_shim(path: Path) -> bool:
         if not path.is_file() or path.stat().st_size < 1024:
             return False
         with path.open("rb") as shim:
-            return shim.read(4) == b"\\x7fELF"
+            return shim.read(4) == b"\x7fELF"
     except OSError:
         return False
 
