@@ -24,6 +24,7 @@ import shutil
 import socket
 import subprocess
 import tempfile
+import threading
 import zipfile
 from collections.abc import Iterable
 from pathlib import Path
@@ -60,7 +61,7 @@ def run_soffice(args: Iterable[str], **kwargs) -> subprocess.CompletedProcess:
 # Keep the private build directory alive while child processes may use LD_PRELOAD.
 # A unique directory avoids cross-process races and predictable /tmp symlink targets.
 _SHIM_DIR = None
-_SHIM_LOCK = __import__("threading").Lock()
+_SHIM_LOCK = threading.Lock()
 
 
 def _valid_shim(path: Path) -> bool:
