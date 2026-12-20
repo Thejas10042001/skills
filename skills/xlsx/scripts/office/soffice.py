@@ -24,6 +24,7 @@ import shutil
 import socket
 import subprocess
 import tempfile
+import threading
 import zipfile
 from collections.abc import Iterable
 from pathlib import Path
@@ -57,7 +58,20 @@ def run_soffice(args: Iterable[str], **kwargs) -> subprocess.CompletedProcess:
 
 
 
-_SHIM_SO = Path(tempfile.gettempdir()) / "lo_socket_shim.so"
+# Keep the private build directory alive while child processes may use LD_PRELOAD.
+# A unique directory avoids cross-process races and predictable /tmp symlink targets.
+_SHIM_DIR = None
+_SHIM_LOCK = threading.Lock()
+
+
+def _valid_shim(path: Path) -> bool:
+    try:
+        if not path.is_file() or path.stat().st_size < 1024:
+            return False
+        with path.open("rb") as shim:
+            return shim.read(4) == b"\x7fELF"
+    except OSError:
+        return False
 
 _DRAWN_FORMATS = frozenset(
     {"pdf", "png", "jpg", "jpeg", "gif", "bmp", "tif", "tiff", "webp", "svg", "eps", "emf", "wmf"}
@@ -144,18 +158,45 @@ def _needs_shim() -> bool:
 
 
 def _ensure_shim() -> Path:
-    if _SHIM_SO.exists():
-        return _SHIM_SO
+    global _SHIM_DIR
 
-    src = Path(tempfile.gettempdir()) / "lo_socket_shim.c"
-    src.write_text(_SHIM_SOURCE, encoding="utf-8")
-    subprocess.run(
-        ["gcc", "-shared", "-fPIC", "-o", str(_SHIM_SO), str(src), "-ldl"],
-        check=True,
-        capture_output=True,
-    )
-    src.unlink()
-    return _SHIM_SO
+    with _SHIM_LOCK:
+        if _SHIM_DIR is not None:
+            cached = Path(_SHIM_DIR.name) / "lo_socket_shim.so"
+            if _valid_shim(cached):
+                return cached
+            _SHIM_DIR.cleanup()
+            _SHIM_DIR = None
+
+        build_dir = tempfile.TemporaryDirectory(prefix="lo_socket_shim_")
+        directory = Path(build_dir.name)
+        src = directory / "lo_socket_shim.c"
+        shim = directory / "lo_socket_shim.so"
+        try:
+            src.write_text(_SHIM_SOURCE, encoding="utf-8")
+            try:
+                subprocess.run(
+                    ["gcc", "-shared", "-fPIC", "-o", str(shim), str(src), "-ldl"],
+                    check=True,
+                    capture_output=True,
+                )
+            except FileNotFoundError as exc:
+                raise RuntimeError(
+                    "gcc is required to build the LibreOffice socket shim when "
+                    "AF_UNIX sockets are blocked. Install gcc to enable this "
+                    "fallback, or ensure AF_UNIX sockets are available."
+                ) from exc
+
+            if not _valid_shim(shim):
+                raise RuntimeError(
+                    "gcc completed but produced an invalid LibreOffice socket shim."
+                )
+        except Exception:
+            build_dir.cleanup()
+            raise
+
+        _SHIM_DIR = build_dir
+        return shim
 
 
 
